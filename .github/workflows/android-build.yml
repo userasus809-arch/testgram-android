@@ -1,0 +1,75 @@
+name: Build APK
+on: workflow_dispatch
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Server IP and key
+        shell: bash
+        env:
+          SERVER_IP: ${{ vars.SERVER_IP }}
+          SERVER_PUBLIC_KEY: ${{ vars.SERVER_PUBLIC_KEY }}
+          PYTHONUTF8: '1'
+        run: |
+          python - <<'PY'
+          import os, re, pathlib
+          ip = os.environ['SERVER_IP'].strip()
+          key = os.environ['SERVER_PUBLIC_KEY'].strip().replace('\r', '')
+          assert ip and 'BEGIN RSA PUBLIC KEY' in key, 'Задайте переменные SERVER_IP и SERVER_PUBLIC_KEY'
+          lines = key.split('\n')
+          def edit(path, pattern, repl):
+              p = pathlib.Path(path)
+              s = p.read_bytes().decode('utf-8')
+              s, n = re.subn(pattern, repl, s, flags=re.S)
+              assert n, 'не найдено в ' + path
+              p.write_bytes(s.encode('utf-8'))
+          import base64, hashlib
+          der = base64.b64decode(''.join(lines[1:-1]))
+          def read(b, i):
+              n = b[i + 1]; i += 2
+              if n & 0x80:
+                  k = n & 0x7f; n = int.from_bytes(b[i:i+k], 'big'); i += k
+              return b[i:i+n], i + n
+          seq, _ = read(der, 0)
+          n_, i = read(seq, 0)
+          e_, _ = read(seq, i)
+          def tl(x):
+              x = x.lstrip(b'\0')
+              h = bytes([len(x)]) if len(x) < 254 else b'\xfe' + len(x).to_bytes(3, 'little')
+              return h + x + b'\0' * (-(len(h) + len(x)) % 4)
+          fp = int.from_bytes(hashlib.sha1(tl(n_) + tl(e_)).digest()[-8:], 'little')
+          edit('TMessagesProj/jni/tgnet/ConnectionsManager.cpp', 'YOUR_SERVER_IP', lambda m: ip)
+          lit = '\n'.join('"' + l + '\\n"' for l in lines)
+          new = 'serverPublicKeys.emplace_back(%s);\n                serverPublicKeysFingerprints.push_back(0x%016x);' % (lit, fp)
+          edit('TMessagesProj/jni/tgnet/Handshake.cpp',
+               r'serverPublicKeys\.emplace_back\("-----BEGIN.*?\);\s*serverPublicKeysFingerprints\.push_back\(0x[0-9a-fA-F]+\);',
+               lambda m: new)
+          PY
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Build
+        run: bash ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: testgram-apk
+          path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
+          if-no-files-found: error
