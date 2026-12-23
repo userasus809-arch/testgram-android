@@ -65,6 +65,20 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Fix google-services.json
+        run: |
+          python - <<'PY'
+          import json, copy
+          p = 'TMessagesProj_AppStandalone/google-services.json'
+          d = json.load(open(p))
+          names = [c['client_info']['android_client_info']['package_name'] for c in d['client']]
+          if 'pro.testgram.messenger.web' not in names:
+              c = copy.deepcopy(d['client'][names.index('pro.testgram.messenger')])
+              c['client_info']['android_client_info']['package_name'] = 'pro.testgram.messenger.web'
+              d['client'].append(c)
+              json.dump(d, open(p, 'w'), indent=2)
+          PY
+
       - name: Build
         run: bash ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone --stacktrace
 
