@@ -79,6 +79,9 @@ jobs:
               json.dump(d, open(p, 'w'), indent=2)
           PY
 
+      - name: Use the working keystore
+        run: cp TMessagesProj/config/testgram-release.jks TMessagesProj/config/release.keystore
+
       - name: Build
         run: bash ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone --stacktrace
 
